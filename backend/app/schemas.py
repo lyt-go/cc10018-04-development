@@ -19,13 +19,51 @@ class ActionResult(BaseModel):
     ok: bool
     message: str
     entry: dict[str, Any] | None = None
+    batch_no: str | None = None
+    batch_status: str | None = None
+    errors: list[str] = Field(default_factory=list)
+    data: dict[str, Any] | None = None
 
 
 class EntryPayload(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
     remark: str | None = None
+    batch_no: str | None = None
 
 
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    batch_no: str | None = None
+
+
+class ConcentrationReviewPayload(BaseModel):
+    """浓度核验请求：可以登记新样本，也可以对已有样本补录/更正读数。"""
+
+    sample_id: int | None = None
+    station: str | None = None
+    values: dict[str, Any] = Field(default_factory=dict)
+    readings: list[dict[str, Any]] | None = None
+    batch_no: str | None = None
+    operator: str | None = None
+
+
+class ScreeningPayload(BaseModel):
+    version_id: str | None = None
+    sample_id: int | None = None
+    analyte: str = "硝酸盐"
+    unit: str | None = None
+    batch_no: str | None = None
+    operator: str | None = None
+
+
+class CorrectionPayload(BaseModel):
+    unit: str | None = None
+    concentration: Any | None = None
+    batch_no: str | None = None
+    operator: str | None = None
+
+
+class ConfirmPayload(BaseModel):
+    batch_no: str | None = None
+    operator: str | None = None

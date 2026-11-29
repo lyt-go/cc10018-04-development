@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from app.services import service_for, SERVICES
+from app.services import concentration_review, service_for, SERVICES
 
 router = APIRouter(prefix="/api/pipeline", tags=["跨模块数据流"])
 
@@ -18,6 +18,11 @@ def _safe_float(val: Any) -> float:
         return float(val)
     except (ValueError, TypeError):
         return 0.0
+
+
+def _fmt_decimal(value: Any) -> str:
+    from decimal import Decimal
+    return format(Decimal(str(value)).normalize(), "f")
 
 
 def _all_rows(module_key: str) -> list[dict[str, Any]]:
@@ -73,30 +78,66 @@ def analysis_chain(station: str = Query(..., description="监测站点名称")) 
             "issues": issues,
         })
 
-    # 3. 营养盐超标分析
+    # 3. 营养盐超标分析（按实际计量单位换算到 mg/L 后再做严格大于比较）
     for nr in station_nutrient:
-        nitrate = _safe_float(nr.get("硝酸盐浓度"))
-        phosphate = _safe_float(nr.get("磷酸盐浓度"))
-        ammonia = _safe_float(nr.get("氨氮浓度"))
-        silicate = _safe_float(nr.get("硅酸盐浓度"))
+        readings = {
+            analyte: concentration_review.reading_mg_l(nr, analyte)
+            for analyte in concentration_review.ANALYTES
+        }
+        nitrate, nitrate_meta = readings["硝酸盐"]
+        phosphate, phosphate_meta = readings["磷酸盐"]
+        ammonia, ammonia_meta = readings["氨氮"]
         nutrient_issues = []
-        if nitrate > 0.5:
-            nutrient_issues.append(f"硝酸盐{nitrate}mg/L超过0.5mg/L富营养化阈值")
-            alerts.append(f"营养盐超标(硝酸盐={nitrate})")
-        if phosphate > 0.03:
-            nutrient_issues.append(f"磷酸盐{phosphate}mg/L超过0.03mg/L阈值")
-            alerts.append(f"营养盐超标(磷酸盐={phosphate})")
-        if ammonia > 0.1:
-            nutrient_issues.append(f"氨氮{ammonia}mg/L超过0.1mg/L阈值")
+        if nitrate is not None and nitrate > concentration_review.threshold_for("硝酸盐"):
+            if nitrate_meta["unit_confirmed"]:
+                nutrient_issues.append(
+                    f"硝酸盐{nr.get('硝酸盐浓度')}{nr.get('硝酸盐浓度单位')}"
+                    f"（归一{_fmt_decimal(nitrate)}mg/L）严格大于0.5mg/L富营养化阈值"
+                )
+                alerts.append(f"营养盐超标(硝酸盐={_fmt_decimal(nitrate)}mg/L)")
+            else:
+                # 历史无单位记录：只展示原判定，不进入新的预警通道。
+                nutrient_issues.append(
+                    f"硝酸盐{nr.get('硝酸盐浓度')}（单位未确认，原判定按mg/L口径超标；确认前不生成新预警）"
+                )
+        if phosphate is not None and phosphate > concentration_review.threshold_for("磷酸盐"):
+            if phosphate_meta["unit_confirmed"]:
+                nutrient_issues.append(
+                    f"磷酸盐{nr.get('磷酸盐浓度')}{nr.get('磷酸盐浓度单位')}"
+                    f"（归一{_fmt_decimal(phosphate)}mg/L）严格大于0.03mg/L阈值"
+                )
+                alerts.append(f"营养盐超标(磷酸盐={_fmt_decimal(phosphate)}mg/L)")
+            else:
+                nutrient_issues.append(
+                    f"磷酸盐{nr.get('磷酸盐浓度')}（单位未确认，原判定按mg/L口径超标；确认前不生成新预警）"
+                )
+        if (
+            ammonia is not None
+            and ammonia_meta["unit_confirmed"]
+            and ammonia > concentration_review.threshold_for("氨氮")
+        ):
+            nutrient_issues.append(
+                f"氨氮{nr.get('氨氮浓度')}{nr.get('氨氮浓度单位')}"
+                f"（归一{_fmt_decimal(ammonia)}mg/L）严格大于0.1mg/L阈值"
+            )
 
+        unconfirmed = [
+            analyte for analyte, (_, meta) in readings.items()
+            if meta.get("original_value") not in (None, "") and not meta.get("unit_confirmed")
+        ]
         chain.append({
             "module": "nutrient_monitor",
             "name": "营养盐监测",
             "record_id": nr.get("id"),
             "status": nr.get("status"),
-            "data": {k: nr.get(k) for k in ["硝酸盐浓度", "磷酸盐浓度", "硅酸盐浓度", "氨氮浓度", "采样深度"]},
+            "data": {k: nr.get(k) for k in ["硝酸盐浓度", "硝酸盐浓度单位", "磷酸盐浓度", "磷酸盐浓度单位", "硅酸盐浓度", "氨氮浓度", "采样深度"]},
             "issues": nutrient_issues,
-            "eutrophication_risk": "高" if (nitrate > 0.5 or phosphate > 0.03) else "低",
+            "unit_confirmed": not unconfirmed,
+            "unconfirmed_analytes": unconfirmed,
+            "eutrophication_risk": "高" if (
+                (nitrate is not None and nitrate > concentration_review.threshold_for("硝酸盐"))
+                or (phosphate is not None and phosphate > concentration_review.threshold_for("磷酸盐"))
+            ) else "低",
         })
 
     # 4. 赤潮预警关联（按海域模糊匹配）
@@ -255,11 +296,11 @@ def station_health_summary(station: str = Query(...)) -> dict[str, Any]:
             scores["water_quality"] -= 25
 
     for nr in station_nutrient:
-        nitrate = _safe_float(nr.get("硝酸盐浓度"))
-        phosphate = _safe_float(nr.get("磷酸盐浓度"))
-        if nitrate > 0.5:
+        nitrate, _ = concentration_review.reading_mg_l(nr, "硝酸盐")
+        phosphate, _ = concentration_review.reading_mg_l(nr, "磷酸盐")
+        if nitrate is not None and nitrate > concentration_review.threshold_for("硝酸盐"):
             scores["nutrient"] -= 25
-        if phosphate > 0.03:
+        if phosphate is not None and phosphate > concentration_review.threshold_for("磷酸盐"):
             scores["nutrient"] -= 25
 
     for br in station_bio:

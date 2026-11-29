@@ -55,7 +55,7 @@ npm run dev
 | 浮游生物调查 | `plankton_survey` | 浮游生物记录 | 调查站点、网具型号、采样深度 |
 | 底栖生物调查 | `benthos_survey` | 底栖生物记录 | 调查站点、底质类型、采样工具 |
 | 沉积物分析 | `sediment_analysis` | 沉积物样品 | 采样站点、采样深度、粒度组成 |
-| 营养盐监测 | `nutrient_monitor` | 营养盐数据 | 监测站点、硝酸盐浓度、磷酸盐浓度 |
+| 营养盐监测 | `nutrient_monitor` | 营养盐数据 | 监测站点、硝酸盐浓度+单位、磷酸盐浓度+单位 |
 | 赤潮预警 | `red_tide_alert` | 赤潮记录 | 发生海域、优势藻种、藻密度 |
 | 海气观测 | `meteorological_obs` | 气象数据 | 观测站点、风速读数、风向数据 |
 | 海流测量 | `current_measure` | 海流数据 | 测量站点、流速数据、流向数据 |
@@ -68,6 +68,41 @@ npm run dev
 | 模型模拟 | `model_simulation` | 模拟记录 | 模拟主题、模型类型、输入参数 |
 | 评价报告 | `assessment_report` | 报告档案 | 报告标题、监测周期、评价海域 |
 | 协作单位 | `cooperation_unit` | 协作档案 | 单位名称、协作内容、协作周期 |
+
+## 营养盐浓度核验 → 赤潮预警初筛
+
+营养盐录入必须先带计量单位（μg/L 或 mg/L），核验通过后生成「浓度核验回执」，
+每个读数对应一个不可变的浓度版本；赤潮初筛只认浓度版本。
+
+- 阈值统一换算到 mg/L 后做**严格大于**比较：`500 μg/L` 与 `0.50 mg/L` 等价，
+  二者都不满足 `> 0.50 mg/L`；`550 μg/L`（0.55 mg/L）才触发。
+- 同一 `(样本, 指标, 版本)` 只保留一条预警受理，重复提交返回原受理；
+  归一后数值与阈值判断都相同的不同版本也沿用原受理。
+- 更正单位会生成新版本，旧版本保留为「已更正（仍有效待处理）」。同一份样本
+  出现两个归一结果不同的有效待处理版本时，值班台判定「需重核」，不能沿前一次
+  受理发布。
+- 历史记录没有单位时保留原文和原判定，可以查原文；单位确认前不能生成新预警
+  （`标记预警` 动作同样会被拦截）。补录单位后按指标分别放行。
+- 校验失败保留本次批号，成功/失败历史都能按批号查询，可用同一批号重试。
+
+相关接口：
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/nutrient_monitor/review` | 浓度核验并生成回执；失败保留批号 |
+| `GET /api/nutrient_monitor/receipts/{no}` | 按回执号查核验回执 |
+| `GET /api/nutrient_monitor/batches/{no}` | 按批号查校验/重试历史 |
+| `GET /api/nutrient_monitor/{id}/versions` | 样本的浓度版本列表 |
+| `POST /api/nutrient_monitor/versions/{vid}/correct` | 更正单位/数值，生成新版本 |
+| `GET /api/nutrient_monitor/history/{id}` | 历史原文、原判定、单位确认状态 |
+| `GET /api/nutrient_monitor/thresholds` | 阈值口径与等价示例 |
+| `POST /api/red_tide_alert/screenings` | 发起初筛（版本或样本），按版本去重 |
+| `GET /api/red_tide_alert/screenings[/{no}]` | 受理清单 / 受理详情与原处理结果 |
+| `POST /api/red_tide_alert/screenings/{no}/confirm` | 值班确认；双版本时返回需重核 |
+| `GET /api/red_tide_alert/duty-desk/{id}` | 值班台：版本、采用浓度、上一轮未返回受理 |
+
+前端页面：`/concentration`「浓度核验值班台」，分三步完成录入核验、回执同步初筛、
+值班台核对与确认。
 
 ## 约定
 

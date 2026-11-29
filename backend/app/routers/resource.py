@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
-from app.services import service_for
+from app.services import concentration_review, service_for
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -85,14 +85,37 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 @router.post("/{module}", response_model=ActionResult)
 def create_entry(module: str, payload: EntryPayload) -> ActionResult:
     service = require_service(module)
+    if module == "nutrient_monitor" and concentration_review.values_have_units(payload.values):
+        # 带单位的登记统一走浓度核验：校验失败保留批号，通过后返回核验回执。
+        result = concentration_review.register(
+            payload.values, batch_no=payload.batch_no,
+        )
+        return ActionResult(
+            ok=result["ok"],
+            message=result["message"],
+            entry=result.get("entry"),
+            batch_no=result.get("batch_no"),
+            batch_status=result.get("batch_status"),
+            errors=result.get("errors", []),
+            data={
+                "receipt": result.get("receipt"),
+                "versions": result.get("versions", []),
+            },
+        )
     entry, missing = service.create_entry(payload.values)
     if missing:
         return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+    return ActionResult(
+        ok=True, message=f"{service.ENTITY}已登记", entry=entry,
+        batch_no=payload.batch_no, batch_status="已登记",
+    )
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
     entry, message = service.run_action(entry_id, payload.action.strip())
-    return ActionResult(ok=entry is not None, message=message, entry=entry)
+    return ActionResult(
+        ok=entry is not None, message=message, entry=entry,
+        batch_no=payload.batch_no, batch_status=None,
+    )

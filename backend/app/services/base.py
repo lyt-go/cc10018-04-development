@@ -52,7 +52,11 @@ class BaseModuleService:
             return None, missing
         rows = store.rows(self.MODULE)
         entry = {"id": max((int(row.get("id", 0)) for row in rows), default=0) + 1}
+        # LIST_FIELDS 决定列表展示，单位等附加字段也要原样保存，否则核验后读不回来。
         entry.update({field: values.get(field) for field in self.LIST_FIELDS})
+        for field, value in values.items():
+            if field not in entry and field not in {"id", "status", "pending", "abnormal"}:
+                entry[field] = value
         entry["status"] = self.STATUS_ORDER[0]
         entry["pending"] = True
         entry["abnormal"] = False
